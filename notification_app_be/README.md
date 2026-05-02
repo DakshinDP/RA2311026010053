@@ -1,14 +1,15 @@
 # Notification App Backend
 
-Event-driven notification backend with channels and retry workflow.
+Campus notification backend deliverables for stages 2-6.
 
 ## Endpoints
-- `POST /notifications` create notification job.
-- `GET /notifications/:id` fetch status.
-- `POST /notifications/:id/dispatch` simulate dispatch to all channels.
+- `GET /design/stage2`
+- `GET /design/stage3`
+- `GET /design/stage4`
+- `GET /design/stage5`
+- `GET /priority-inbox?n=5`
 
-## Run
-```bash
-npm install
-npm run start
-```
+## Notes
+- Integrates required logging middleware.
+- Priority inbox sorts by type priority and recency.
+- Pulls source notifications from evaluation API.

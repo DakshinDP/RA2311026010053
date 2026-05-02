@@ -1,15 +1,17 @@
 # Vehicle Maintenance Scheduler
 
-Backend service for managing maintenance schedules and due reminders.
+Optimization microservice for selecting vehicle maintenance tasks.
 
-## Features
-- Add/update/remove vehicles.
-- Define recurring maintenance tasks (by days or by odometer delta).
-- Compute due tasks from current date and odometer reading.
-- Daily scheduler endpoint for reminder generation.
+## Problem
+Given a list of tasks (Duration, Impact) and depot mechanic hours,
+choose tasks with total duration <= capacity and maximum impact.
 
-## Run
-```bash
-npm install
-npm run start
-```
+## Endpoints
+- `GET /health`
+- `GET /schedule/:depotId`
+- `GET /schedule`
+
+## Notes
+- Uses dynamic programming (0/1 knapsack).
+- Fetches input from evaluation APIs `/depots` and `/vehicles`.
+- Integrates required logging middleware.

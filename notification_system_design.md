@@ -1,44 +1,113 @@
 # Notification System Design
 
-## 1) Requirements
-- Multi-channel notification delivery: email, SMS, push.
-- High throughput asynchronous processing.
-- Retry with exponential backoff.
-- Delivery tracking and audit logs.
-- Per-user preference and opt-out support.
+## Stage 1: API Design
+### Headers
+- `Authorization: Bearer <token>`
+- `Content-Type: application/json`
+- `X-Request-ID: <uuid>`
 
-## 2) High-Level Architecture
-- API Gateway + Auth: validates clients and issues JWT.
-- Notification API Service: receives create requests and persists jobs.
-- Queue (Kafka/RabbitMQ): decouples write path and dispatch path.
-- Dispatcher Workers: consume jobs and send by channel provider adapters.
-- Provider adapters: SMTP, SMS gateway, push provider.
-- Status Store: tracks lifecycle by channel and retry metadata.
-- Analytics + Logs: observability, failure diagnosis, SLA tracking.
+### Endpoints
+1. `POST /api/v1/notifications`
+```json
+{
+  "studentId": 1042,
+  "type": "Placement",
+  "message": "Company drive",
+  "priority": 3,
+  "channels": ["in_app", "email"]
+}
+```
+Response `202 Accepted`
+```json
+{ "notificationId": "uuid", "status": "queued" }
+```
 
-## 3) Data Model
-- notifications(id, user_id, template_id, payload_json, priority, status, created_at)
-- notification_attempts(id, notification_id, channel, provider, attempt_no, status, error, attempted_at)
-- user_preferences(user_id, channel, enabled, quiet_hours)
+2. `GET /api/v1/notifications?studentId=1042&unread=true&limit=20&cursor=...`
+Response `200 OK` with paginated data.
 
-## 4) Reliability
-- Idempotency key on create request.
-- Dead-letter queue for max retry failures.
-- Circuit breaker in provider adapters.
-- Backpressure and worker autoscaling.
+3. `PATCH /api/v1/notifications/{id}/read`
+Response `200 OK`.
 
-## 5) Security
-- OAuth/JWT for API access.
-- Secrets in vault and rotated regularly.
-- PII encryption at rest + TLS in transit.
+4. `GET /api/v1/notifications/stream` (SSE)
+- Pushes near real-time notification events.
 
-## 6) Logging Middleware Integration
-`log(stack, level, package, message)` is called from controller/service/handler layers for lifecycle events.
+## Stage 2: Database Design (SQL)
+### Tables
+- notifications(id PK, student_id, type, priority, message, created_at, is_read)
+- notification_delivery(id PK, notification_id FK, channel, status, attempt, last_error, updated_at)
+- student_preferences(student_id, channel, enabled, quiet_hours_json)
+- outbox_events(id PK, aggregate_id, event_type, payload_json, published_at, status)
 
-## 7) Example API log capture (Postman/Insomnia)
-For each request:
-- Request body
-- Response payload
-- Response time
+### Scalability Strategy
+- Partition `notifications` by month.
+- Read replicas for inbox reads.
+- Message queue for asynchronous fanout.
 
-These artifacts should be captured as screenshots during manual API testing.
+### Trade-offs
+- SQL gives strong consistency and rich query support.
+- Requires shard/partition planning for very large scale.
+
+## Stage 3: Query Optimization
+Given query:
+```sql
+SELECT * FROM notifications
+WHERE studentID = 1042 AND isRead = false
+ORDER BY createdAt DESC;
+```
+
+### Issues
+- `SELECT *` pulls unnecessary data.
+- Without composite index, may scan/sort large rows.
+
+### Improved Query
+```sql
+SELECT id, type, message, createdAt
+FROM notifications
+WHERE studentID = $1 AND isRead = false
+ORDER BY createdAt DESC
+LIMIT $2;
+```
+
+### Indexes
+```sql
+CREATE INDEX idx_notifications_student_unread_created
+ON notifications(studentID, isRead, createdAt DESC);
+
+CREATE INDEX idx_notifications_type_created
+ON notifications(type, createdAt DESC);
+```
+
+Indexing every column is not recommended due to write amplification and storage overhead.
+
+### Placement in last 7 days
+```sql
+SELECT DISTINCT studentID
+FROM notifications
+WHERE type = 'Placement'
+  AND createdAt >= NOW() - INTERVAL '7 days';
+```
+
+## Stage 4: Performance Improvement
+- Redis cache for unread list (`student:{id}:unread`) with TTL.
+- ETag/If-None-Match to avoid full payload transfer.
+- Incremental fetch with `since` token.
+- SSE/WebSocket to push updates and reduce repeated DB polling.
+
+Trade-off: higher infra complexity and cache invalidation logic.
+
+## Stage 5: Bulk Notification Redesign
+Problem in provided code: serial synchronous workflow; provider failures break batch.
+
+Improved flow:
+1. Persist notification + recipient list.
+2. Write outbox event in same DB transaction.
+3. Publisher sends events to queue.
+4. Worker pool dispatches per channel with retries + exponential backoff.
+5. Dead-letter queue for terminal failures.
+
+DB and email should not be tightly coupled in one blocking loop; use eventual consistency with outbox pattern.
+
+## Stage 6: Priority Inbox Algorithm
+Priority order: Placement > Result > Event, then newest timestamp.
+
+Implementation is available in backend endpoint `GET /priority-inbox?n=5`.
